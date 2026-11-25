@@ -228,6 +228,48 @@ do does i have has new pending available waiting the to be updated see look sear
 got on upgrades upgrade what which how many arch cachyos linux it outdated up date please tell whats there's""".split())
 
 
+DL = r"(?:downloads?|downloading)"
+DL_STATUS = re.compile(rf"(?:what'?s|what is|anything|is anything|what am i) (?:still )?downloading(?: right now| rn)?|"
+                       rf"how(?:'?s| is| are) (?:my |the |that )?{DL}(?: going| doing| coming along| looking)?|"
+                       rf"(?:my |the )?{DL} status|(?:check|show) (?:on )?(?:my |the )?{DL}|"
+                       rf"(?:is|are) (?:my |the |that )?{DL} (?:done|finished|ready|complete)(?: yet)?|"
+                       rf"how (?:long|much longer)(?: is left)? (?:until|till|for|on) (?:my |the |that )?{DL}(?: (?:is )?(?:done|finished|to finish))?|"
+                       rf"how far (?:along )?is (?:my |the |that )?{DL}")
+DL_PAUSE = re.compile(rf"(?:pause|stop|hold) (?:all |all of |all the |my |the )?(?:my )?{DL}(?: for (?:now|a bit))?|pause orbit")
+DL_RESUME = re.compile(rf"(?:resume|continue|unpause|restart|start) (?:all |all of |all the |my |the )?(?:my )?{DL}(?: again)?|"
+                       rf"resume orbit")
+DL_CHECKS = re.compile(rf"(?:is|was) (?:my |the |that |this )?(?:last |latest |new )?{DL} (?:safe|ok|okay|legit|clean|fine)|"
+                       rf"(?:did|does) (?:my |the |that )?(?:last |latest )?{DL} (?:pass|check out|look (?:ok|okay|safe|fine|clean))|"
+                       rf"(?:check|scan) (?:my |the |that )?(?:last |latest |new )?{DL}(?: for viruses)?")
+DL_COPIED = re.compile(r"download (?:the |that |this )?(?:link |url |file |thing )?(?:i (?:just )?copied|"
+                       r"(?:in|from) (?:my |the )?clipboard)|download what i (?:just )?copied|download (?:the )?copied (?:link|url)")
+
+
+async def _downloads(t: str, tools: ToolBox) -> Result | None:
+    """Orbit, the download manager, without the model: status, pause/resume all, checks, the copied link."""
+    if not re.search(r"\b(download\w*|orbit)\b", t):
+        return None
+    from .. import orbit
+
+    if not orbit.available():
+        return None
+    if DL_COPIED.fullmatch(t):
+        # the user asked for exactly this, so no "should I?" on top
+        r = await tools.call_confirmed("download_link", {"link": "clipboard"})
+        return Result((r[0].upper() + r[1:]).rstrip(".") + ".")
+    if DL_CHECKS.fullmatch(t):
+        return Result(await tools.call("downloads", {"action": "checks"}))
+    if DL_STATUS.fullmatch(t):
+        return Result(await tools.call("downloads", {"action": "status"}))
+    for pattern, action in ((DL_PAUSE, "pause"), (DL_RESUME, "resume")):
+        if pattern.fullmatch(t):
+            r = await tools.call("downloads", {"action": action})
+            if r.startswith("nothing to"):
+                return Result("Nothing is downloading right now." if action == "pause" else "There's nothing paused.")
+            return Result((r[0].upper() + r[1:]).rstrip(".") + ".")
+    return None
+
+
 async def _music(t: str, tools: ToolBox) -> Result | None:
     """Songs, playlists, liked songs and My Wave in Riff, the music player. YouTube/video requests never get here."""
     from .. import riff
@@ -408,6 +450,8 @@ async def handle(text: str, tools: ToolBox, usage=None, last_reply: str = "") ->
             return Result("Here it is. Name it and hit upload.")
         return Result("It's already open." if "already open" in r else r[0].upper() + r[1:] + ".")
 
+    if r := await _downloads(t, tools):
+        return r
     if r := await _browser(t, tools):
         return r
     if r := await _music(t, tools):

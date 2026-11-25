@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import signal
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -31,7 +32,7 @@ AUDIT_MAX = 5 << 20  # rotate the audit log at 5 MB (one .1 kept)
 OUTSIDE_TEXT = {"web_research", "read_link", "read_clipboard_link", "browser_page", "browser_video", "browser_tabs",
                 "browser_history", "read_screen", "screen", "look_at_screen", "see_screen", "terminal_text", "read_file",
                 "wikipedia", "arch_wiki", "arch_news", "game_news", "package_info", "check_install", "search_site",
-                "open_best_match", "youtube_play", "discord", "phone", "clipboard"}
+                "open_best_match", "youtube_play", "discord", "phone", "clipboard", "downloads"}
 
 ConfirmFn = Callable[[str], Awaitable[bool]]
 
@@ -408,6 +409,12 @@ class ToolBox:
                 return f"Move the file {short(path)} to the trash"
             if name == "move_file":
                 return f"Move {short(args['src'])} to {short(args['dst'])}"
+            if name == "download_link":
+                link = str(args.get("link") or "").strip()
+                if link.lower() in ("clipboard", "the clipboard", "copied"):
+                    pasted = subprocess.run(["wl-paste", "--no-newline"], capture_output=True, text=True, timeout=3).stdout
+                    link = (pasted.split() or ["(the clipboard is empty)"])[0]
+                return f"Download {link[:200]} with Orbit"
             if name == "quarantine":
                 from .virusscan import latest, offered
 
@@ -415,7 +422,7 @@ class ToolBox:
                 fs = offered(latest() or {"findings": []}, ids or None)
                 names = ", ".join(short(f["path"]) for f in fs[:4]) + (f" and {len(fs) - 4} more" if len(fs) > 4 else "")
                 return f"Put {len(fs)} thing{'s' if len(fs) != 1 else ''} in quarantine (can be restored): {names}"
-        except (OSError, KeyError):
+        except (OSError, KeyError, subprocess.SubprocessError):
             pass
         return args.get("command") or f"{name} {json.dumps(args, ensure_ascii=False)}"
 
@@ -678,6 +685,74 @@ class ToolBox:
                 return f"{'playing' if s.get('playing') else 'paused'} {song(s.get('track'))}"
             except RuntimeError as e:
                 return f"Riff: {e}"
+
+        @self._add("downloads", "Orbit, the user's download manager. action: status (what's downloading, how far, how "
+                   "long left), list (recent downloads), pause / resume (all of them, or the ones whose name has the "
+                   "words in `which`), checks (what Orbit's virus scan, signature and duplicate checks found on the "
+                   "latest finished download, or the one named in `which`: 'is my download safe?'), show (open "
+                   "Orbit's window). To add a download use download_link.",
+                   {"action": {"type": "string", "enum": ["status", "list", "pause", "resume", "checks", "show"]},
+                    "which": S},
+                   ["action"])
+        async def downloads(action: str, which: str = "") -> str:
+            from . import orbit
+
+            if action == "show":
+                ok, out = await orbit.run("show")
+                return "opened Orbit" if ok else str(out)
+            ok, tasks = await orbit.run("list")
+            if not ok:
+                return str(tasks)
+            tasks = tasks if isinstance(tasks, list) else []
+            picked = orbit.match(tasks, which) if which.strip() else []
+            if action == "status":
+                ok, status = await orbit.run("status")
+                return orbit.status_line(status if ok and isinstance(status, dict) else {}, picked or tasks)
+            if action == "list":
+                if not tasks:
+                    return "Orbit's download list is empty."
+                recent = sorted(tasks, key=lambda t: int(t.get("id") or 0))[-8:]
+                return "\n".join(f"{orbit.name_of(t)}: {t.get('state', '').lower()}"
+                                 f"{' ' + str(round((t.get('progress') or 0) * 100)) + '%' if t.get('state') not in ('Completed', 'Seeding') else ''}"
+                                 for t in recent)
+            if action == "checks":
+                task = picked[-1] if picked else orbit.latest_finished(tasks)
+                return orbit.checks_line(task) if task else "Nothing has finished downloading yet."
+            if action in ("pause", "resume"):
+                if which.strip() and not picked:
+                    return f"no download matches '{which}'"
+                states = {"pause": {"Downloading", "Connecting", "Queued", "Seeding"}, "resume": {"Paused", "Error"}}[action]
+                targets = [t for t in (picked or tasks) if t.get("state") in states]
+                if not targets:
+                    return f"nothing to {action}"
+                ids = [str(t["id"]) for t in targets]
+                ok, out = await orbit.run(action, *ids)
+                if not ok:
+                    return str(out)
+                names = ", ".join(orbit.name_of(t) for t in targets[:3]) + (f" and {len(targets) - 3} more" if len(targets) > 3 else "")
+                return f"{'paused' if action == 'pause' else 'resumed'} {names}"
+            return f"unknown action {action}"
+
+        @self._add("download_link", "Download a file with Orbit. link: an http(s) or magnet link the USER gave you, or "
+                   "'clipboard' for the link they copied (only when they say so). Never make up a link.",
+                   {"link": S}, ["link"], risk="confirm")
+        async def download_link(link: str) -> str:
+            from . import orbit
+
+            link = link.strip()
+            if link.lower() in ("clipboard", "the clipboard", "copied"):
+                link = (await sh("wl-paste", "--no-newline"))[1].strip()
+                if not link:
+                    return "the clipboard is empty"
+            first = link.split()[0] if link.split() else ""
+            if not re.match(r"(?i)^(https?://\S+|magnet:\?\S+)$", first):
+                return "there's no http(s) or magnet link to download"
+            ok, out = await orbit.run("add", first, timeout=30)
+            if not ok:
+                return str(out)
+            added = out if isinstance(out, list) else []
+            name = orbit.name_of(added[0]) if added else first.rsplit("/", 1)[-1][:60]
+            return f"Orbit is downloading {name}" if added else "Orbit is reading that link; its files will show up in Orbit"
 
         @self._add("shell_panel", "Control the Noctalia desktop shell: open a panel, toggle night light, do-not-disturb, "
                    "wifi, bluetooth, change wallpaper, or theme. command is a `noctalia msg` subcommand like "

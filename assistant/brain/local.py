@@ -46,6 +46,8 @@ CATEGORIES: dict[str, tuple[str, list[str]]] = {
               r"wishlist|discount|price|cost|cheap|clip|replay|record|gameplay|fire up|season|update notes|"
               r"dota|elden ring|counter[ -]?strike|marvel rivals|call of duty|modern warfare)\b",
               ["launch_game", "steam_library", "game_news", "game_price", "clip", "upload_clip"]),
+    "downloads": (r"\b(orbit|downloads?|downloading|downloaded|torrents?|magnet|download manager)\b",
+                  ["downloads", "download_link"]),
     "phone": (r"\b(phone|fone|iphone|mobile|handy)\b", ["phone", "clipboard"]),
     "media": (r"\b(volume|vol|volum|louder|quieter|loud|quiet|sound|mute|silence|shh+|notch|crank( it)?|"
               r"turn it (up|down)|bump it|music|song|track|play|pause|resume|skip|spotify|playing)\b",
@@ -149,6 +151,7 @@ EXAMPLES = """Examples of good tool use:
 - "find that recipe I looked at yesterday" → browser_history(query="recipe", days=2)
 - "remind me to stretch in 45 minutes" → timer(action="set", minutes=45, label="stretch")
 - "check my pc for viruses" / "is my pc hacked?" → virus_scan(action="start"); "what did the scan find?" → virus_scan(action="results"); "remove number 2" → quarantine(items="2")
+- "how's my download going?" / "what's downloading?" → downloads(action="status"); "pause the ubuntu download" → downloads(action="pause", which="ubuntu"); "is the file I just downloaded safe?" → downloads(action="checks"); "download the link I copied" → download_link(link="clipboard")
 - "do I need updates?" / "check my pc for updates" → system_updates, then say how many and the notable ones
 - "play lofi music on youtube" / "open Asian maps from Rohat on YouTube" → youtube_play(query="Asian maps Rohat")
 - "search cat videos on youtube and open the first one" → youtube_play(query="cat videos")
